@@ -1,5 +1,4 @@
 import os
-import json
 import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,14 +15,16 @@ ROLE_NAME = "اعرف مقامك وحجمك"
 CHANNEL_NAME = "اعرف مقامك وحجمك"
 CATEGORY_NAME = "اعرف مقامك وحجمك"
 
-ROLES_COUNT = 100
-CHANNELS_COUNT = 150
-CATEGORIES_COUNT = 15
+DELETE_ROLES = True
+DELETE_CHANNELS = True
+DELETE_CATEGORIES = True
 
-PROGRESS_FILE = "progress.json"
+DELAY_SECONDS = 0.6
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+running_guilds = set()
 
 # ==============================
 # سيرفر فحص المنفذ (Render)
@@ -46,84 +47,100 @@ def start_health_server():
 
 
 # ==============================
-# حفظ التقدم
+# حذف القديم
 # ==============================
 
-def load_progress():
-    if not os.path.exists(PROGRESS_FILE):
-        return {
-            "roles": 0,
-            "channels": 0,
-            "categories": 0
-        }
+async def delete_old_data(guild):
+    if DELETE_CHANNELS:
+        for channel in list(guild.channels):
+            try:
+                await channel.delete(reason="تنظيف قبل إعادة الإنشاء")
+                await asyncio.sleep(0.25)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
-    with open(PROGRESS_FILE, "r", encoding="utf-8") as file:
-        return json.load(file)
+    if DELETE_CATEGORIES:
+        for category in list(guild.categories):
+            try:
+                await category.delete(reason="تنظيف الأقسام القديمة")
+                await asyncio.sleep(0.25)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
-
-def save_progress(progress):
-    with open(PROGRESS_FILE, "w", encoding="utf-8") as file:
-        json.dump(progress, file, ensure_ascii=False, indent=4)
-
-
-# ==============================
-# إنشاء الرتب
-# ==============================
-
-async def create_roles(guild, progress):
-    while progress["roles"] < ROLES_COUNT:
-        await guild.create_role(
-            name=ROLE_NAME,
-            permissions=discord.Permissions.none(),
-            mentionable=False,
-            reason="إنشاء الرتب الجديدة"
-        )
-
-        progress["roles"] += 1
-        save_progress(progress)
+    if DELETE_ROLES:
+        bot_member = guild.me
+        for role in list(guild.roles):
+            if role.is_default() or role.managed:
+                continue
+            if bot_member and role >= bot_member.top_role:
+                continue
+            try:
+                await role.delete(reason="تنظيف الرتب القديمة")
+                await asyncio.sleep(0.25)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
 
 # ==============================
-# إنشاء الأقسام
+# إنشاء بدون حد
 # ==============================
 
-async def create_categories(guild, progress):
-    while progress["categories"] < CATEGORIES_COUNT:
-        await guild.create_category(
-            name=CATEGORY_NAME,
-            reason="إنشاء الأقسام الجديدة"
-        )
+async def create_roles_forever(guild):
+    count = 0
+    while True:
+        try:
+            await guild.create_role(
+                name=ROLE_NAME,
+                permissions=discord.Permissions.none(),
+                mentionable=False,
+                reason="إنشاء رتب بدون حد"
+            )
+            count += 1
+            if count % 25 == 0:
+                print(f"[{guild.name}] تم إنشاء {count} رتبة")
+            await asyncio.sleep(DELAY_SECONDS)
+        except discord.Forbidden:
+            print(f"[{guild.name}] نقص صلاحيات في إنشاء الرتب")
+            await asyncio.sleep(5)
+        except discord.HTTPException as e:
+            if e.status == 429:
+                await asyncio.sleep(5)
+            else:
+                await asyncio.sleep(1.5)
 
-        progress["categories"] += 1
-        save_progress(progress)
 
+async def create_channels_forever(guild):
+    count = 0
+    cat_count = 0
+    current_category = None
 
-# ==============================
-# إنشاء الرومات
-# ==============================
+    while True:
+        try:
+            if current_category is None or count % 40 == 0:
+                current_category = await guild.create_category(
+                    name=CATEGORY_NAME,
+                    reason="إنشاء قسم جديد"
+                )
+                cat_count += 1
+                await asyncio.sleep(DELAY_SECONDS)
 
-async def create_channels(guild, progress):
-    categories = [
-        category for category in guild.categories
-        if category.name == CATEGORY_NAME
-    ]
-
-    if not categories:
-        return
-
-    while progress["channels"] < CHANNELS_COUNT:
-        category_index = (
-            progress["channels"] % len(categories)
-        )
-
-        await guild.create_text_channel(
-            name=CHANNEL_NAME,
-            category=categories[category_index],
-            reason="إنشاء الرومات الجديدة"
-        )
-
-        progress["channels"] += 1
-        save_progress(progress)
+            await guild.create_text_channel(
+                name=CHANNEL_NAME,
+                category=current_category,
+                reason="إنشاء روم بدون حد"
+            )
+            count += 1
+            if count % 25 == 0:
+                print(f"[{guild.name}] تم إنشاء {count} روم و {cat_count} قسم")
+            await asyncio.sleep(DELAY_SECONDS)
+        except discord.Forbidden:
+            print(f"[{guild.name}] نقص صلاحيات في إنشاء الرومات/الأقسام")
+            await asyncio.sleep(5)
+        except discord.HTTPException as e:
+            if e.status == 429:
+                await asyncio.sleep(5)
+            else:
+                await asyncio.sleep(1.5)
 
 
 # ==============================
@@ -131,26 +148,27 @@ async def create_channels(guild, progress):
 # ==============================
 
 async def setup_guild(guild):
-    progress = load_progress()
+    if guild.id in running_guilds:
+        return
+    running_guilds.add(guild.id)
 
-    await create_roles(guild, progress)
-    await create_categories(guild, progress)
-    await create_channels(guild, progress)
+    print(f"بدء التنظيف والإنشاء في: {guild.name}")
+    await delete_old_data(guild)
 
-    print(f"اكتمل التنفيذ في السيرفر: {guild.name}")
+    asyncio.create_task(create_roles_forever(guild))
+    asyncio.create_task(create_channels_forever(guild))
 
 
 @bot.event
 async def on_ready():
     print(f"تم تشغيل البوت: {bot.user}")
-
     for guild in bot.guilds:
-        await setup_guild(guild)
+        asyncio.create_task(setup_guild(guild))
 
 
 @bot.event
 async def on_guild_join(guild):
-    await setup_guild(guild)
+    asyncio.create_task(setup_guild(guild))
 
 
 # ==============================
@@ -158,9 +176,7 @@ async def on_guild_join(guild):
 # ==============================
 
 if not TOKEN:
-    raise RuntimeError(
-        "لم يتم العثور على DISCORD_TOKEN في Variables"
-    )
+    raise RuntimeError("لم يتم العثور على DISCORD_TOKEN في Variables")
 
 start_health_server()
 bot.run(TOKEN)
