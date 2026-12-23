@@ -1,7 +1,8 @@
-
 import os
 import json
 import asyncio
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import discord
 from discord.ext import commands
 
@@ -23,6 +24,26 @@ PROGRESS_FILE = "progress.json"
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+# ==============================
+# سيرفر فحص المنفذ (Render)
+# ==============================
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_health_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
 
 # ==============================
 # حفظ التقدم
@@ -141,5 +162,5 @@ if not TOKEN:
         "لم يتم العثور على DISCORD_TOKEN في Variables"
     )
 
+start_health_server()
 bot.run(TOKEN)
-
